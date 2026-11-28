@@ -406,7 +406,7 @@ function makeCost(all){
   const sorted=all.slice().sort((a,b)=>tot(b)-tot(a)), grp=new Map();
   sorted.forEach((p,i)=>grp.set(p.name,Math.min(2,Math.floor(i*3/sorted.length))));
   const cut=[0,1,2,3,4].map(a=>{const s=all.map(p=>p.v[a]).sort((x,y)=>x-y);return [s[Math.floor(s.length/3)],s[Math.ceil(s.length*2/3)-1]]});   // 항목별 하위/상위 3분의 1 경계
-  return teams=>{
+  const fn=teams=>{
     let c=variance(teams.map(sumTot))*3;
     for(let a=0;a<5;a++){
       c+=variance(teams.map(t=>t.reduce((s,p)=>s+p.v[a],0)))*4;
@@ -416,12 +416,25 @@ function makeCost(all){
     for(let g=0;g<3;g++)c+=variance(teams.map(t=>t.filter(p=>grp.get(p.name)===g).length))*20;
     return c;
   };
+  fn.grp=grp;
+  return fn;
 }
-function balance(att,k){
+/* 균형 허용 범위: 1등 조합보다 팀 간 격차가 이만큼까지 더 벌어지는 것은 허용 (팀 점수 합계 기준) */
+const SLACK={total:0.6,item:0.6,cost:5};
+const spread=a=>Math.max(...a)-Math.min(...a);
+const gaps=(teams,grp)=>({
+  total:spread(teams.map(sumTot)),
+  item:Math.max(...[0,1,2,3,4].map(a=>spread(teams.map(t=>t.reduce((s,p)=>s+p.v[a],0))))),
+  tier:Math.max(...[0,1,2].map(g=>spread(teams.map(t=>t.filter(p=>grp.get(p.name)===g).length))))
+});
+const pairsOf=teams=>teams.flatMap(t=>t.flatMap((a,i)=>t.slice(i+1).map(b=>[a,b].sort().join('|'))));
+function balance(att,k,history=[]){
   const n=att.length,b=Math.floor(n/k),rem=n-b*k;
   const pool=shuffle(att),extras=pool.slice(b*k),main=pool.slice(0,b*k),cost=makeCost(main);
+  const found=new Map();
+  const keyOf=ts=>ts.map(t=>t.map(p=>p.name).sort().join()).sort().join('/');
   let best=null,bestC=Infinity;
-  for(let r=0;r<40;r++){
+  for(let r=0;r<120;r++){
     const teams=Array.from({length:k},()=>[]);
     shuffle(main).sort((x,y)=>tot(y)-tot(x)).forEach(p=>{
       let bi=-1,bs=Infinity;
@@ -438,10 +451,37 @@ function balance(att,k){
         if(v<cur-1e-9){cur=v;improved=true}else{[teams[a][i],teams[c][j]]=[teams[c][j],teams[a][i]]}
       }
     }
-    if(cur<bestC-1e-9||(Math.abs(cur-bestC)<1e-9&&Math.random()<.5)){bestC=cur;best=teams.map(t=>t.slice())}
+    const snap=teams.map(t=>t.slice());
+    found.set(keyOf(snap),{teams:snap});
+    if(cur<bestC){bestC=cur;best=snap}
   }
+  // 균형이 충분히 좋은 조합만 남기고, 최근 결과와 가장 덜 겹치는 것 중에서 무작위로 고른다
+  const g0=gaps(best,cost.grp);
+  const bestFull=cost(best);
+  const ok=ts=>{const g=gaps(ts,cost.grp);
+    return g.total<=g0.total+SLACK.total+1e-9&&g.item<=g0.item+SLACK.item+1e-9&&g.tier<=Math.max(1,g0.tier)&&cost(ts)<=bestFull+SLACK.cost};
+  const pool2=new Map([...found].filter(([,c])=>ok(c.teams)));
+  // 탐색이 같은 곳으로 모이는 경우를 위해, 통과한 조합에서 한 명씩 맞바꾼 조합도 후보에 넣는다 (두 번까지)
+  let frontier=[...pool2.values()];
+  for(let step=0;step<2;step++){
+    const next=[];
+    for(const c of shuffle(frontier).slice(0,40))
+      for(let a=0;a<k;a++)for(let d=a+1;d<k;d++)for(let i=0;i<b;i++)for(let j=0;j<b;j++){
+        const ts=c.teams.map(t=>t.slice());[ts[a][i],ts[d][j]]=[ts[d][j],ts[a][i]];
+        if(!ok(ts))continue;
+        const key=keyOf(ts);if(pool2.has(key))continue;
+        const nc={teams:ts};pool2.set(key,nc);next.push(nc);
+      }
+    frontier=next;
+  }
+  const good=[...pool2.values()];
+  const recent=history.slice(0,3).map(h=>new Set(pairsOf(h)));
+  good.forEach(c=>{const ps=pairsOf(c.teams.map(t=>t.map(p=>p.name)));c.over=recent.reduce((s,set,i)=>s+ps.filter(x=>set.has(x)).length/2**i,0)});
+  const least=Math.min(...good.map(c=>c.over));
+  const pick=shuffle(good.filter(c=>c.over<=least+2))[0];
+  best=pick.teams.map(t=>t.slice());
   shuffle(best.map((_,i)=>i)).slice(0,rem).forEach((ti,i)=>best[ti].push(extras[i]));   // 남는 인원은 아무 팀에 한 명씩
-  return best.map(t=>t.map(p=>p.name).sort(kor)).sort((a,b)=>b.length-a.length);
+  return shuffle(best.map(t=>t.map(p=>p.name).sort(kor))).sort((a,b)=>b.length-a.length);
 }
 
 /* --- 결과 --- */
@@ -452,7 +492,10 @@ function restoreResult(){try{const r=JSON.parse(ls.get(RKEY)||'null');if(r&&r.we
 $('go').onclick=()=>{
   const att=members().filter(m=>present.has(m.name)), k=+$('teamsSel').value;
   if(att.length<MIN*2||k<2)return;
-  current=balance(att,k);recorded=false;saveResult();showResult(true);
+  let hist=[];try{hist=JSON.parse(ls.get('fv2_history')||'[]')}catch(e){}
+  if(!Array.isArray(hist)||!hist.every(h=>Array.isArray(h)&&h.every(Array.isArray)))hist=[];
+  if(!hist.length&&current)hist=[current];   // 이 수정 전에 짜 둔 결과도 직전 결과로 친다
+  current=balance(att,k,hist);recorded=false;saveResult();ls.set('fv2_history',JSON.stringify([current,...hist].slice(0,3)));showResult(true);
 };
 function showResult(scroll){
   $('resCard').hidden=false;
