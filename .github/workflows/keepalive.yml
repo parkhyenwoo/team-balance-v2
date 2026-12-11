@@ -1,0 +1,22 @@
+name: keepalive
+
+# Supabase 무료 플랜은 7일간 요청이 없으면 프로젝트를 일시정지한다.
+# 하루 한 번 데이터를 읽거나 쓰지 않는 가벼운 호출을 보내 막는다.
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Supabase
+        run: |
+          code=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --retry-delay 10 -m 30 \
+            -X POST "https://mifihwamdrhkudkrpxnh.supabase.co/rest/v1/rpc/admin_check" \
+            -H "apikey: sb_publishable_k-NzqoQrmHgS7F55gsjjXA_3uM2IxJx" \
+            -H "Content-Type: application/json" \
+            -d '{"p_pass":"keepalive"}')
+          echo "HTTP $code"
+          [ "$code" = "200" ]
