@@ -1,7 +1,9 @@
 name: keepalive
 
 # Supabase 무료 플랜은 7일간 요청이 없으면 프로젝트를 일시정지한다.
-# 하루 한 번 데이터를 읽거나 쓰지 않는 가벼운 호출을 보내 막는다.
+# 하루 한 번 DB 를 실제로 조회하는 가벼운 호출을 보내 막는다.
+# 존재하지 않는 토큰으로 me_state 를 부르면 sessions 를 읽기만 하고
+# 'unauthorized' 로 끝난다(쓰기 없음, 로그인 실패 횟수와 무관).
 on:
   schedule:
     - cron: '17 3 * * *'
@@ -13,10 +15,10 @@ jobs:
     steps:
       - name: Ping Supabase
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" --retry 3 --retry-delay 10 -m 30 \
-            -X POST "https://mifihwamdrhkudkrpxnh.supabase.co/rest/v1/rpc/admin_check" \
+          body=$(curl -s --retry 3 --retry-delay 10 -m 30 \
+            -X POST "https://mifihwamdrhkudkrpxnh.supabase.co/rest/v1/rpc/me_state" \
             -H "apikey: sb_publishable_k-NzqoQrmHgS7F55gsjjXA_3uM2IxJx" \
             -H "Content-Type: application/json" \
-            -d '{"p_pass":"keepalive"}')
-          echo "HTTP $code"
-          [ "$code" = "200" ]
+            -d '{"p_token":"00000000-0000-0000-0000-000000000000"}')
+          echo "$body"
+          echo "$body" | grep -q '"message":"unauthorized"'
