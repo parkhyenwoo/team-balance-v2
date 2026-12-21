@@ -443,7 +443,26 @@ const gaps=(teams,grp)=>({
   tier:Math.max(...[0,1,2].map(g=>spread(teams.map(t=>t.filter(p=>grp.get(p.name)===g).length))))
 });
 const pairsOf=teams=>teams.flatMap(t=>t.flatMap((a,i)=>t.slice(i+1).map(b=>[a,b].sort().join('|'))));
+/* 먼저 시도: 팀 평균이 충분히 비슷한 조합 중에서 최근 3주와 가장 덜 겹치는 것 (한 명당 평균, 5점 만점 기준) */
+const WIDE={avg:0.10,item:0.35,tries:20000};
+function mix(att,k,history){
+  const n=att.length,b=Math.floor(n/k),rem=n%k;
+  const recent=history.slice(0,3).map(h=>new Set(pairsOf(h)));
+  let best=null,bestO=Infinity;
+  for(let r=0;r<WIDE.tries;r++){
+    const x=shuffle(att);let at=0;
+    const teams=Array.from({length:k},(_,i)=>x.slice(at,at+=b+(i<rem?1:0)));   // 남는 인원까지 넣고 평균을 잰다
+    if(spread(teams.map(t=>sumTot(t)/(5*t.length)))>WIDE.avg)continue;
+    if([0,1,2,3,4].some(a=>spread(teams.map(t=>t.reduce((s,p)=>s+p.v[a],0)/t.length))>WIDE.item))continue;
+    const names=teams.map(t=>t.map(p=>p.name)), ps=pairsOf(names);
+    const o=recent.reduce((s,set,i)=>s+ps.filter(y=>set.has(y)).length/2**i,0)+Math.random()*.5;
+    if(o<bestO){bestO=o;best=names}
+  }
+  return best&&shuffle(best.map(t=>t.sort(kor))).sort((a,b)=>b.length-a.length);
+}
 function balance(att,k,history=[]){
+  const mixed=mix(att,k,history);
+  if(mixed)return mixed;   // 조건에 맞는 조합이 없는 날만 아래의 엄격한 방식으로
   const n=att.length,b=Math.floor(n/k),rem=n-b*k;
   const pool=shuffle(att),extras=pool.slice(b*k),main=pool.slice(0,b*k),cost=makeCost(main);
   const found=new Map();
