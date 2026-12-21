@@ -85,6 +85,8 @@
   .team li,.team h3{cursor:pointer;user-select:none}
   .team li.sel{background:var(--pri);color:var(--priInk);border-radius:8px;padding-left:8px}
   .team.target h3{outline:3px dashed var(--ink);outline-offset:-5px}
+  .btn.on{background:var(--priSoft);border-color:var(--pri);font-weight:700}
+  #winBtns .btn{flex:1;padding:14px 8px}
   .team .avg{padding:0 13px 10px;font-size:12px;color:var(--sub)}
   table{width:100%;border-collapse:collapse;font-size:14px}
   th,td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:left}
@@ -190,10 +192,17 @@
           <button class="btn" id="prev" style="flex:1;padding:14px">이미지 보기</button>
         </div>
         <div class="hint" id="sizeNote"></div>
-        <h2 style="margin-top:18px">경기 결과 기록</h2>
-        <div class="hint">이긴 팀을 누르면(두 번 눌러 확정) 점수가 조금씩 보정됩니다.</div>
-        <div class="row" id="winBtns" style="margin-top:8px"></div>
-        <div class="hint" id="recMsg"></div>
+        <button class="btn pri" id="lockBtn" style="width:100%;margin-top:14px;padding:14px"></button>
+        <div class="hint" id="lockMsg" style="margin-top:6px"></div>
+        <div id="gameBox" hidden>
+          <h2 style="margin-top:18px">경기 결과 기록</h2>
+          <div class="hint">지금 뛴 두 팀을 고르고, 한 판이 끝날 때마다 결과를 누르세요. 누를 때마다 점수가 조금씩 보정됩니다.</div>
+          <div class="row" id="pairBtns" style="margin-top:8px"></div>
+          <div class="row" id="winBtns" style="margin-top:8px"></div>
+          <div class="hint" id="recMsg"></div>
+          <div id="tally" style="margin-top:10px"></div>
+          <button class="btn" id="undoGame" style="margin-top:8px">방금 기록 취소</button>
+        </div>
       </div>
     </div>
 
@@ -334,7 +343,7 @@ $('nextP').onclick=()=>stepPerson(1);
 $('prevP').onclick=()=>stepPerson(-1);
 
 /* =====================  관리자  ===================== */
-let adminPass='', scores=[], current=null, recorded=false;
+let adminPass='', scores=[], current=null, locked=false, games=[], pair=[0,1];
 $('doAdmin').onclick=async()=>{
   $('adminErr').textContent='';
   const pw=$('apw').value;$('doAdmin').disabled=true;
@@ -390,6 +399,7 @@ function updateBar(){
   sel.innerHTML=mt<2?'<option value="0">-</option>':Array.from({length:mt-1},(_,k)=>k+2).map(k=>`<option value="${k}">${k}팀</option>`).join('');
   if(mt>=2)sel.value=(sel.dataset.manual==='1'&&prev>=2&&prev<=mt)?prev:mt;
   const k=+sel.value;
+  if(locked){$('go').disabled=true;$('barMain').textContent='이번 주 팀 확정됨';$('barSub').textContent='다시 짜려면 결과 아래에서 확정을 취소하세요';return}
   if(mt<2){$('barMain').textContent=`참석 ${n}명`;$('barSub').textContent=`최소 ${MIN*2}명이 필요해요`;$('go').disabled=true;return}
   $('go').disabled=false;
   const b=Math.floor(n/k), rem=n-b*k;
@@ -491,21 +501,22 @@ function balance(att,k,history=[]){
 
 /* --- 결과 --- */
 const RKEY='fv2_result';
-const saveResult=()=>ls.set(RKEY,JSON.stringify({week:weekKey(),teams:current,recorded}));
+const saveResult=()=>ls.set(RKEY,JSON.stringify({week:weekKey(),teams:current,locked,games,pair}));
 function validTeams(t){const all=allNames();return Array.isArray(t)&&t.length>=2&&t.every(x=>Array.isArray(x)&&x.every(n=>all.includes(n)))}
-function restoreResult(){try{const r=JSON.parse(ls.get(RKEY)||'null');if(r&&r.week===weekKey()&&validTeams(r.teams)){current=r.teams;recorded=!!r.recorded;showResult(false)}}catch(e){}}
+function restoreResult(){try{const r=JSON.parse(ls.get(RKEY)||'null');if(r&&r.week===weekKey()&&validTeams(r.teams)){current=r.teams;locked=!!(r.locked||r.recorded);games=Array.isArray(r.games)?r.games:[];
+    pair=Array.isArray(r.pair)&&r.pair.every(i=>i<current.length)?r.pair:[0,1];showResult(false)}}catch(e){}}
 $('go').onclick=()=>{
   const att=members().filter(m=>present.has(m.name)), k=+$('teamsSel').value;
-  if(att.length<MIN*2||k<2)return;
+  if(locked||att.length<MIN*2||k<2)return;
   let hist=[];try{hist=JSON.parse(ls.get('fv2_history')||'[]')}catch(e){}
   if(!Array.isArray(hist)||!hist.every(h=>Array.isArray(h)&&h.every(Array.isArray)))hist=[];
   if(!hist.length&&current)hist=[current];   // 이 수정 전에 짜 둔 결과도 직전 결과로 친다
-  current=balance(att,k,hist);recorded=false;saveResult();ls.set('fv2_history',JSON.stringify([current,...hist].slice(0,3)));showResult(true);
+  current=balance(att,k,hist);games=[];pair=[0,1];saveResult();ls.set('fv2_history',JSON.stringify([current,...hist].slice(0,3)));showResult(true);
 };
 let picked=null;   // 손으로 바꾸려고 고른 이름
 function showResult(scroll){
   $('resCard').hidden=false;picked=null;
-  renderTeams();renderWin();prepareImage();
+  renderTeams();renderLock();updateBar();prepareImage();
   if(scroll)$('resCard').scrollIntoView({behavior:'smooth',block:'start'});
 }
 function renderTeams(){
@@ -514,14 +525,14 @@ function renderTeams(){
     <div class="team${from>=0&&from!==i?' target':''}" data-t="${i}"><h3 style="background:${s.c};color:${s.t}${s.line?';border-bottom:2px solid '+s.line:''}">${s.n}팀<span>${t.length}명</span></h3>
     <ul>${t.map(n=>`<li data-n="${esc(n)}"${n===picked?' class="sel"':''}>${esc(n)}</li>`).join('')}</ul>
     <div class="avg">평균 ${strengthOf(t).toFixed(2)}</div></div>`}).join('')}</div>`;
-  $('editHint').textContent=recorded?'경기 결과를 기록한 팀은 바꿀 수 없습니다.'
+  $('editHint').textContent=locked?'확정된 팀입니다.'
     :picked===null?'직접 바꾸기: 이름을 누른 뒤, 다른 팀의 이름(맞바꾸기)이나 팀 색 제목(옮기기)을 누르세요.'
     :`${picked} 선택됨 · 다른 팀의 이름이나 팀 제목을 누르세요. 다시 누르면 취소됩니다.`;
   const sizes=[...new Set(current.map(t=>t.length))];
   $('sizeNote').textContent=sizes.length>1?'인원이 많은 팀은 경기 중 서로 교체하며 뛰면 됩니다.':'';
 }
 $('result').addEventListener('click',e=>{
-  if(recorded)return;
+  if(locked)return;
   const box=e.target.closest('.team');if(!box)return;
   const to=+box.dataset.t, li=e.target.closest('li'), head=e.target.closest('h3');
   if(!li&&!head)return;
@@ -541,34 +552,80 @@ $('result').addEventListener('click',e=>{
 function applyEdit(teams){
   current=teams;picked=null;saveResult();
   try{const h=JSON.parse(ls.get('fv2_history')||'[]');if(Array.isArray(h)){h[0]=current;ls.set('fv2_history',JSON.stringify(h))}}catch(e){}
-  renderTeams();renderWin();prepareImage();
+  renderTeams();prepareImage();
 }
 
-/* --- 경기 결과 기록 → 점수 보정 --- */
-let armed=-2;
-function renderWin(){
-  $('recMsg').textContent=recorded?'이번 주 결과가 기록되었습니다.':'';
-  $('winBtns').innerHTML=recorded?'':current.map((t,i)=>`<button class="btn" data-w="${i}">${TEAMS[i].n} 승</button>`).join('')+`<button class="btn" data-w="-1">무승부</button>`;
-  armed=-2;
+/* --- 이번 주 팀 확정 --- */
+let armedLock=false;
+function renderLock(){
+  armedLock=false;
+  $('lockBtn').textContent=locked?'확정 취소':'이번 주 팀 확정';
+  $('lockBtn').className=locked?'btn':'btn pri';
+  $('lockMsg').textContent=locked?`${dateStr()} 팀이 확정되었습니다. 이 기기에서 이번 주 동안 유지됩니다.`:'확정하면 팀이 고정되고 승패를 기록할 수 있습니다.';
+  $('gameBox').hidden=!locked;
+  if(locked){$('recMsg').textContent='';renderGames()}
 }
+$('lockBtn').onclick=()=>{
+  if(!armedLock){armedLock=true;$('lockBtn').textContent=locked?'한 번 더 누르면 확정 취소':'한 번 더 누르면 확정';return}
+  locked=!locked;picked=null;saveResult();renderTeams();renderLock();updateBar();
+};
+
+/* --- 경기 결과 기록(로테이션, 한 판씩) → 점수 보정 --- */
+const K=0.06;   // 한 판의 반영 크기. 하루에 여러 판을 뛰므로 작게 잡는다
 function strengthOf(names){return names.reduce((s,n)=>s+vecOf(n).reduce((a,b)=>a+b,0)/5,0)/names.length}
-function makeDeltas(w){
-  if(w<0)return {};
-  const S=current.map(strengthOf), k=current.length;
-  const others=S.filter((_,i)=>i!==w), avgO=others.reduce((a,b)=>a+b,0)/others.length;
-  const e=1/(1+Math.exp(-(S[w]-avgO)/0.5)), d=0.10*(1-e), deltas={};   // 이길 거라 예상한 팀이 이기면 조금, 의외의 승리면 더 크게 반영
-  current.forEach((t,i)=>t.forEach(n=>{if(isGuest(n))return;deltas[n]=+((i===w?d:-d/(k-1)).toFixed(4))}));
+/* w: 이긴 팀 번호, -1 이면 무승부. a,b: 이번 판에 뛴 팀 */
+function makeDeltas(a,b,w){
+  const e=1/(1+Math.exp(-(strengthOf(current[a])-strengthOf(current[b]))/0.5));   // a팀의 예상 승률
+  const d=K*((w<0?0.5:w===a?1:0)-e), deltas={};   // 예상 밖의 결과일수록 크게 반영
+  [[a,d],[b,-d]].forEach(([i,v])=>current[i].forEach(n=>{if(!isGuest(n))deltas[n]=+v.toFixed(4)}));
   return deltas;
 }
-$('winBtns').addEventListener('click',async e=>{
-  const b=e.target.closest('button');if(!b)return;
-  const w=+b.dataset.w;
-  if(armed!==w){armed=w;$('winBtns').querySelectorAll('button').forEach(x=>x.textContent=(+x.dataset.w===-1?'무승부':TEAMS[+x.dataset.w].n+' 승'));b.textContent='한 번 더 눌러 확정';return}
-  try{
-    await rpc('admin_record_match',{p_admin:adminPass,p_week:weekKey(),p_teams:current,p_winner:w<0?null:w,p_deltas:makeDeltas(w)});
-    recorded=true;picked=null;saveResult();await loadScores();renderTeams();renderWin();renderAdmin();
-  }catch(err){$('recMsg').textContent='기록하지 못했습니다: '+err.message}
+let saving=false;
+function renderGames(){
+  const [a,b]=pair;
+  $('pairBtns').innerHTML=current.length<3?'':current.map((t,i)=>`<button class="btn${pair.includes(i)?' on':''}" data-p="${i}">${TEAMS[i].n}</button>`).join('');
+  $('winBtns').innerHTML=pair.length<2?'<span class="hint">뛴 팀 두 개를 골라 주세요.</span>'
+    :`<button class="btn" data-w="${a}">${TEAMS[a].n} 승</button><button class="btn" data-w="-1">무승부</button><button class="btn" data-w="${b}">${TEAMS[b].n} 승</button>`;
+  const rows=current.map((t,i)=>{const g=games.filter(x=>x.a===i||x.b===i), w=g.filter(x=>x.w===i).length, dr=g.filter(x=>x.w<0).length;
+    return `<tr><td>${TEAMS[i].n}팀</td><td>${g.length}판</td><td>${w}승 ${dr}무 ${g.length-w-dr}패</td></tr>`}).join('');
+  const last=games[games.length-1];
+  $('tally').innerHTML=games.length?`<div class="hint">오늘 ${games.length}판 · 마지막: ${TEAMS[last.a].n} vs ${TEAMS[last.b].n} → ${last.w<0?'무승부':TEAMS[last.w].n+' 승'}</div><table><tbody>${rows}</tbody></table>`:'';
+  $('undoGame').hidden=!games.length;
+}
+/* 다음 판 미리 고르기: 이긴 팀 + 가장 오래 쉰 팀 (손으로 바꿀 수 있음) */
+function nextPair(w){
+  if(current.length<3||w<0)return pair;
+  const lastPlayed=i=>{for(let g=games.length-1;g>=0;g--)if(games[g].a===i||games[g].b===i)return g;return -1};
+  const rest=current.map((_,i)=>i).filter(i=>!pair.includes(i)).sort((x,y)=>lastPlayed(x)-lastPlayed(y));
+  return [w,rest[0]];
+}
+$('pairBtns').addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;const i=+b.dataset.p;
+  pair=pair.includes(i)?pair.filter(x=>x!==i):[...pair,i].slice(-2);
+  saveResult();renderGames();
 });
+$('winBtns').addEventListener('click',async e=>{
+  const btn=e.target.closest('button');if(!btn||saving||pair.length<2)return;
+  const w=+btn.dataset.w, [a,b]=pair;
+  saving=true;$('recMsg').textContent='저장 중…';
+  try{
+    const teams=current.map((t,i)=>i===a||i===b?t:[]);   // 쉬는 팀은 비워 저장해 대진을 남긴다
+    const id=await rpc('admin_record_match',{p_admin:adminPass,p_week:weekKey(),p_teams:teams,p_winner:w<0?null:w,p_deltas:makeDeltas(a,b,w)});
+    games.push({id,a,b,w});pair=nextPair(w);saveResult();
+    await loadScores();renderTeams();renderGames();renderAdmin();
+    $('recMsg').textContent='기록했습니다.';
+  }catch(err){$('recMsg').textContent='기록하지 못했습니다: '+err.message}
+  finally{saving=false}
+});
+$('undoGame').onclick=async()=>{
+  const g=games[games.length-1];if(!g||saving)return;saving=true;
+  try{
+    await rpc('admin_delete_match',{p_admin:adminPass,p_id:g.id});
+    games.pop();pair=[g.a,g.b];saveResult();await loadScores();renderTeams();renderGames();renderAdmin();
+    $('recMsg').textContent='마지막 기록을 취소했습니다.';
+  }catch(err){$('recMsg').textContent='취소하지 못했습니다: '+err.message}
+  finally{saving=false}
+};
 
 /* --- 설문 현황 / 경기 기록 탭 --- */
 let armedPin='',armedDel=-1;
@@ -594,14 +651,14 @@ async function renderMatches(){
     const list=await rpc('admin_list_matches',{p_admin:adminPass});
     $('matchList').className='';
     $('matchList').innerHTML=list.length?`<table><thead><tr><th>주차</th><th>결과</th><th>팀 구성</th><th></th></tr></thead><tbody>${list.map(m=>`<tr><td>${esc(m.week)}</td>
-      <td>${m.winner==null?'무승부':TEAMS[m.winner].n+' 승'}</td><td class="hint">${m.teams.map((t,i)=>TEAMS[i].n+': '+t.join(' ')).join('<br>')}</td>
+      <td>${m.winner==null?'무승부':TEAMS[m.winner].n+' 승'}</td><td class="hint">${m.teams.map((t,i)=>t.length?TEAMS[i].n+': '+t.join(' '):'').filter(Boolean).join('<br>')}</td>
       <td class="r"><button class="btn" data-del="${m.id}" style="padding:6px 9px;font-size:12px">삭제</button></td></tr>`).join('')}</tbody></table>`:'<div class="hint">아직 기록이 없습니다.</div>';
   }catch(e){$('matchList').textContent='불러오지 못했습니다: '+e.message}
 }
 $('matchList').addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;const id=+b.dataset.del;
   if(armedDel!==id){armedDel=id;b.textContent='한 번 더';return}
-  armedDel=-1;try{await rpc('admin_delete_match',{p_admin:adminPass,p_id:id});await loadScores();renderMatches()}catch(err){$('matchList').textContent=err.message}
+  armedDel=-1;try{await rpc('admin_delete_match',{p_admin:adminPass,p_id:id});games=games.filter(g=>g.id!==id);if(current){saveResult();renderTeams();renderLock()}await loadScores();renderMatches()}catch(err){$('matchList').textContent=err.message}
 });
 
 /* ---------- 이미지 · 공유 ---------- */
