@@ -82,6 +82,10 @@
   .team ul{list-style:none;margin:0;padding:6px 13px 10px}
   .team li{padding:8px 0;font-size:18px;font-weight:700;border-bottom:1px dashed var(--line)}
   .team li:last-child{border:0}
+  .team li,.team h3{cursor:pointer;user-select:none}
+  .team li.sel{background:var(--pri);color:var(--priInk);border-radius:8px;padding-left:8px}
+  .team.target h3{outline:3px dashed var(--ink);outline-offset:-5px}
+  .team .avg{padding:0 13px 10px;font-size:12px;color:var(--sub)}
   table{width:100%;border-collapse:collapse;font-size:14px}
   th,td{padding:8px 4px;border-bottom:1px solid var(--line);text-align:left}
   th{color:var(--sub);font-weight:500;font-size:12px}
@@ -179,6 +183,7 @@
 
       <div class="card" id="resCard" hidden>
         <div class="row between"><h2>팀 배정 결과</h2><button class="btn" id="copy">텍스트 복사</button></div>
+        <div class="hint" id="editHint"></div>
         <div id="result"></div>
         <div class="row" style="margin-top:14px">
           <button class="btn pri" id="shot" style="flex:2;padding:14px">카카오톡 등으로 공유</button>
@@ -497,15 +502,46 @@ $('go').onclick=()=>{
   if(!hist.length&&current)hist=[current];   // 이 수정 전에 짜 둔 결과도 직전 결과로 친다
   current=balance(att,k,hist);recorded=false;saveResult();ls.set('fv2_history',JSON.stringify([current,...hist].slice(0,3)));showResult(true);
 };
+let picked=null;   // 손으로 바꾸려고 고른 이름
 function showResult(scroll){
-  $('resCard').hidden=false;
+  $('resCard').hidden=false;picked=null;
+  renderTeams();renderWin();prepareImage();
+  if(scroll)$('resCard').scrollIntoView({behavior:'smooth',block:'start'});
+}
+function renderTeams(){
+  const from=picked===null?-1:current.findIndex(t=>t.includes(picked));
   $('result').innerHTML=`<div class="teams">${current.map((t,i)=>{const s=TEAMS[i];return `
-    <div class="team"><h3 style="background:${s.c};color:${s.t}${s.line?';border-bottom:2px solid '+s.line:''}">${s.n}팀<span>${t.length}명</span></h3>
-    <ul>${t.map(n=>`<li>${esc(n)}</li>`).join('')}</ul></div>`}).join('')}</div>`;
+    <div class="team${from>=0&&from!==i?' target':''}" data-t="${i}"><h3 style="background:${s.c};color:${s.t}${s.line?';border-bottom:2px solid '+s.line:''}">${s.n}팀<span>${t.length}명</span></h3>
+    <ul>${t.map(n=>`<li data-n="${esc(n)}"${n===picked?' class="sel"':''}>${esc(n)}</li>`).join('')}</ul>
+    <div class="avg">평균 ${strengthOf(t).toFixed(2)}</div></div>`}).join('')}</div>`;
+  $('editHint').textContent=recorded?'경기 결과를 기록한 팀은 바꿀 수 없습니다.'
+    :picked===null?'직접 바꾸기: 이름을 누른 뒤, 다른 팀의 이름(맞바꾸기)이나 팀 색 제목(옮기기)을 누르세요.'
+    :`${picked} 선택됨 · 다른 팀의 이름이나 팀 제목을 누르세요. 다시 누르면 취소됩니다.`;
   const sizes=[...new Set(current.map(t=>t.length))];
   $('sizeNote').textContent=sizes.length>1?'인원이 많은 팀은 경기 중 서로 교체하며 뛰면 됩니다.':'';
-  renderWin();prepareImage();
-  if(scroll)$('resCard').scrollIntoView({behavior:'smooth',block:'start'});
+}
+$('result').addEventListener('click',e=>{
+  if(recorded)return;
+  const box=e.target.closest('.team');if(!box)return;
+  const to=+box.dataset.t, li=e.target.closest('li'), head=e.target.closest('h3');
+  if(!li&&!head)return;
+  const name=li?li.dataset.n:null;
+  if(picked===null){if(name!==null){picked=name;renderTeams()}return}
+  if(name===picked){picked=null;renderTeams();return}
+  const from=current.findIndex(t=>t.includes(picked));
+  if(from===to){if(name!==null)picked=name;renderTeams();return}
+  if(name===null&&current[from].length<2){$('editHint').textContent='팀에 한 명은 남아야 해서 옮길 수 없습니다. 다른 이름을 눌러 맞바꾸세요.';return}
+  const next=current.map(t=>t.slice());
+  next[from]=next[from].filter(n=>n!==picked);
+  if(name!==null){next[to]=next[to].filter(n=>n!==name);next[from].push(name)}
+  next[to].push(picked);
+  applyEdit(next.map(t=>t.sort(kor)));
+});
+/* 손으로 고친 팀을 저장한다. 다음에 짤 때 '지난 팀'도 고친 결과를 기준으로 한다 */
+function applyEdit(teams){
+  current=teams;picked=null;saveResult();
+  try{const h=JSON.parse(ls.get('fv2_history')||'[]');if(Array.isArray(h)){h[0]=current;ls.set('fv2_history',JSON.stringify(h))}}catch(e){}
+  renderTeams();renderWin();prepareImage();
 }
 
 /* --- 경기 결과 기록 → 점수 보정 --- */
@@ -530,7 +566,7 @@ $('winBtns').addEventListener('click',async e=>{
   if(armed!==w){armed=w;$('winBtns').querySelectorAll('button').forEach(x=>x.textContent=(+x.dataset.w===-1?'무승부':TEAMS[+x.dataset.w].n+' 승'));b.textContent='한 번 더 눌러 확정';return}
   try{
     await rpc('admin_record_match',{p_admin:adminPass,p_week:weekKey(),p_teams:current,p_winner:w<0?null:w,p_deltas:makeDeltas(w)});
-    recorded=true;saveResult();await loadScores();renderWin();renderAdmin();
+    recorded=true;picked=null;saveResult();await loadScores();renderTeams();renderWin();renderAdmin();
   }catch(err){$('recMsg').textContent='기록하지 못했습니다: '+err.message}
 });
 
@@ -569,7 +605,7 @@ $('matchList').addEventListener('click',async e=>{
 });
 
 /* ---------- 이미지 · 공유 ---------- */
-let imgBlob=null,imgUrl='',imgPromise=null;
+let imgBlob=null,imgUrl='',imgPromise=null,imgSeq=0;
 function rr(ctx,x,y,w,h,r){ctx.beginPath();ctx.moveTo(x+r,y);ctx.arcTo(x+w,y,x+w,y+h,r);ctx.arcTo(x+w,y+h,x,y+h,r);ctx.arcTo(x,y+h,x,y,r);ctx.arcTo(x,y,x+w,y,r);ctx.closePath()}
 async function makeImage(){
   try{await Promise.race([Promise.all([document.fonts.load('900 40px "Noto Sans KR"'),document.fonts.load('700 40px "Noto Sans KR"')]),new Promise(r=>setTimeout(r,1500))])}catch(e){}
@@ -612,8 +648,8 @@ async function makeImage(){
   return await new Promise(res=>cv.toBlob(res,'image/png'));
 }
 function prepareImage(){
-  imgBlob=null;
-  imgPromise=makeImage().then(b=>{imgBlob=b;if(imgUrl)URL.revokeObjectURL(imgUrl);imgUrl=URL.createObjectURL(b);return b});
+  imgBlob=null;const seq=++imgSeq;   // 연달아 바꿨을 때 이전 팀 이미지가 덮어쓰지 않게
+  imgPromise=makeImage().then(b=>{if(seq!==imgSeq)return imgPromise;imgBlob=b;if(imgUrl)URL.revokeObjectURL(imgUrl);imgUrl=URL.createObjectURL(b);return b});
   imgPromise.catch(()=>{});
 }
 const toast=msg=>{$('sizeNote').textContent=msg};
