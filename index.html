@@ -211,7 +211,7 @@
         <div class="row between"><h2>설문 현황</h2><button class="btn" id="refStatus">새로고침</button></div>
         <div class="hint" id="statusSum"></div>
         <div style="overflow-x:auto;margin-top:8px"><table><thead><tr><th>이름</th><th>가입</th><th>평가함</th><th>평가받음</th><th>종합</th><th></th></tr></thead><tbody id="statusBody"></tbody></table></div>
-        <div class="hint" style="margin-top:8px">종합 = 5개 항목 집계 평균(1~5) + 경기 보정값. 평가자별 후함/박함을 보정하고, 극단값을 제외하고, 평가가 적으면 전체 평균쪽으로 당겨서 계산합니다.</div>
+        <div class="hint" style="margin-top:8px">종합 = 5개 항목 집계 평균(1~5) + 경기 보정값(±0.5 이내). 평가자별 후함/박함을 보정하고, 극단값을 제외하고, 평가가 적으면 전체 평균쪽으로 당겨서 계산합니다.</div>
       </div>
     </div>
 
@@ -383,9 +383,11 @@ const savePresent=()=>ls.set('fv2_present',JSON.stringify({week:weekKey(),names:
 const isGuest=n=>guests.includes(n);
 const allNames=()=>scores.map(s=>s.name).concat(guests).sort(kor);
 const clamp=v=>Math.max(1,Math.min(5,v));
+const ADJ_MAX=0.5, DECAY=0.03;   // 경기 보정값은 ±0.5 까지, 한 판마다 쌓인 값의 3%를 덜어 낸다
+const capAdj=v=>Math.max(-ADJ_MAX,Math.min(ADJ_MAX,v));
 function vecOf(name){
   const s=scores.find(x=>x.name===name);
-  return s?s.a.map(a=>clamp(a+s.adj)):[3,3,3,3,3];
+  return s?s.a.map(a=>clamp(a+capAdj(s.adj))):[3,3,3,3,3];
 }
 const members=()=>allNames().map(name=>({name,v:vecOf(name)}));
 
@@ -596,7 +598,11 @@ function strengthOf(names){return names.reduce((s,n)=>s+vecOf(n).reduce((a,b)=>a
 function makeDeltas(a,b,w){
   const e=1/(1+Math.exp(-(strengthOf(current[a])-strengthOf(current[b]))/0.5));   // a팀의 예상 승률
   const d=K*((w<0?0.5:w===a?1:0)-e), deltas={};   // 예상 밖의 결과일수록 크게 반영
-  [[a,d],[b,-d]].forEach(([i,v])=>current[i].forEach(n=>{if(!isGuest(n))deltas[n]=+v.toFixed(4)}));
+  [[a,d],[b,-d]].forEach(([i,v])=>current[i].forEach(n=>{
+    if(isGuest(n))return;
+    const s=scores.find(x=>x.name===n), old=s?s.adj:0;
+    deltas[n]=+(capAdj(old+v-DECAY*old)-old).toFixed(4);   // 서버에는 바뀐 만큼만 보낸다(삭제하면 그대로 되돌아감)
+  }));
   return deltas;
 }
 let saving=false;
@@ -654,7 +660,7 @@ async function renderStatus(){
     const joined=pr.rows.filter(r=>r.joined).length, fin=pr.rows.filter(r=>r.done>=pr.total).length;
     $('statusSum').textContent=`가입 ${joined}/${pr.rows.length}명 · 전원 평가 완료 ${fin}명`;
     $('statusBody').innerHTML=pr.rows.map(r=>{
-      const s=scores.find(x=>x.name===r.name), ov=s?(s.a.reduce((a,b)=>a+b,0)/5+s.adj):0;
+      const s=scores.find(x=>x.name===r.name), ov=s?(s.a.reduce((a,b)=>a+b,0)/5+capAdj(s.adj)):0;
       return `<tr><td>${esc(r.name)}</td><td class="${r.joined?'ok':'no'}">${r.joined?'✓':'미가입'}</td><td>${r.done}/${pr.total}</td><td>${s?s.n:0}명</td><td>${s&&s.n?ov.toFixed(2):'-'}</td>
         <td class="r"><button class="btn" data-pin="${esc(r.name)}" style="padding:6px 9px;font-size:12px">번호 초기화</button></td></tr>`}).join('');
   }catch(e){$('statusSum').textContent='불러오지 못했습니다: '+e.message}
